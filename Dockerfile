@@ -1,4 +1,5 @@
 # Build the manager binary
+ARG DATA_RACE=false
 FROM mirror.gcr.io/library/golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
@@ -6,6 +7,7 @@ ARG TARGETARCH
 ARG GIT_SHA
 ARG DIRTY
 ARG VERSION
+ARG DATA_RACE
 
 ENV GIT_SHA=${GIT_SHA:-unknown}
 ENV DIRTY=${DIRTY:-unknown}
@@ -29,11 +31,18 @@ COPY types/ types/
 # was called. For example, if we call make docker-build in a local env which has the Apple Silicon M1 SO
 # the docker BUILDPLATFORM arg will be linux/arm64 when for Apple x86 it will be linux/amd64. Therefore,
 # by leaving it empty we can ensure that the container and binary shipped on it will have the same platform.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -ldflags "-X main.version=${VERSION} -X main.gitSHA=${GIT_SHA} -X main.dirty=${DIRTY}" -a -o manager cmd/main.go
+RUN if [ "${DATA_RACE}" = "true" ]; then \
+      CGO_ENABLED=1 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -race -ldflags "-X main.version=${VERSION} -X main.gitSHA=${GIT_SHA} -X main.dirty=${DIRTY}" -a -o manager cmd/main.go; \
+    else \
+      CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -ldflags "-X main.version=${VERSION} -X main.gitSHA=${GIT_SHA} -X main.dirty=${DIRTY}" -a -o manager cmd/main.go; \
+    fi
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
-FROM gcr.io/distroless/static:nonroot
+# CGO_ENABLED=1 (race) produces a dynamically linked binary requiring glibc (distroless/base)
+FROM gcr.io/distroless/base:nonroot AS runtime-true
+FROM gcr.io/distroless/static:nonroot AS runtime-false
+FROM runtime-${DATA_RACE}
 WORKDIR /
 COPY --from=builder /workspace/manager .
 USER 65532:65532
